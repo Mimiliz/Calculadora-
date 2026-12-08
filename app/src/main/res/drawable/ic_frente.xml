@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- calculadora: visor, teclas cinza e teclas laranja (+ e =). Área segura central de 66dp -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#3A3A3C" android:pathData="M35,29h38a4,4 0,0 1,4 4v10a4,4 0,0 1,-4 4h-38a4,4 0,0 1,-4 -4v-10a4,4 0,0 1,4 -4z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M52,36.5h18v3h-18z" />
+    <path android:fillColor="#A5A5A5" android:pathData="M38,57m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0M54,57m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+    <path android:fillColor="#505050" android:pathData="M38,73m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0M54,73m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+    <path android:fillColor="#FF9F0A" android:pathData="M70,57m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0M70,73m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round"
+        android:pathData="M70,54v6M67,57h6M67,71.5h6M67,74.5h6" />
+</vector>
