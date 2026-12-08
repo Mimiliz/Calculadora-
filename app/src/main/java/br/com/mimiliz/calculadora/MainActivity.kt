@@ -74,34 +74,56 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        instancia = this
         web.addJavascriptInterface(Ponte(), "Android")
         web.loadUrl("https://appassets.androidplatform.net/assets/index.html")
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                web.evaluateJavascript("window.voltar ? window.voltar() : false") { r ->
-                    if (r != "true") finish()
+                web.evaluateJavascript("window.voltar ? window.voltar() : 'fim'") { r ->
+                    when (r) {
+                        "\"ok\"" -> {}
+                        "\"min\"" -> moveTaskToBack(true)   // conversa aberta: só minimiza
+                        else -> finish()
+                    }
                 }
             }
         })
     }
 
-    // Saiu do app (home, outro app, tela desligada): encerra a conversa para os dois.
+    // Minimizou: a conversa continua conectada, mas fica escondida atrás da calculadora.
     override fun onStop() {
         super.onStop()
-        if (!escolhendoArquivo) web.evaluateJavascript("window.sairPorFora && window.sairPorFora()", null)
+        if (!escolhendoArquivo) web.evaluateJavascript("window.esconder && window.esconder()", null)
+    }
+
+    // Fechou de vez: sai da sala e apaga tudo nos dois aparelhos.
+    fun encerrar() {
+        runOnUiThread { web.evaluateJavascript("window.sairPorFora && window.sairPorFora()", null) }
     }
 
     override fun onDestroy() {
+        if (instancia === this) instancia = null
         web.evaluateJavascript("window.sairPorFora && window.sairPorFora()", null)
+        ServicoConexao.parar(this)
         web.clearCache(true)
         web.destroy()
         super.onDestroy()
     }
 
+    companion object {
+        @Volatile var instancia: MainActivity? = null
+    }
+
     inner class Ponte {
         @JavascriptInterface
         fun escolhendo() { escolhendoArquivo = true }
+
+        // mantém a conexão viva enquanto há uma sala aberta
+        @JavascriptInterface
+        fun conectado(ligado: Boolean) {
+            if (ligado) ServicoConexao.iniciar(this@MainActivity) else ServicoConexao.parar(this@MainActivity)
+        }
 
         @JavascriptInterface
         fun salvar(nome: String, tipo: String, base64: String): Boolean = try {

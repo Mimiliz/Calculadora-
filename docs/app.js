@@ -74,7 +74,7 @@ show();
 
 /* ---------- telas ---------- */
 const tela = id => { for (const s of ['calc', 'lobby', 'chat']) $(s).classList.toggle('hide', s !== id); };
-function abrirPrivado() { tela('lobby'); $('code').value = ''; $('lmsg').textContent = 'Crie uma sala e passe o código para a outra pessoa.'; $('pmsg').textContent = ''; }
+function abrirPrivado() { if (!ended && room) { tela('chat'); scroll(); return; } tela('lobby'); $('code').value = ''; $('lmsg').textContent = 'Crie uma sala e passe o código para a outra pessoa.'; $('pmsg').textContent = ''; }
 $('fechar').onclick = () => tela('calc');
 $('trocar').onclick = () => {
   const p = $('pin').value.trim();
@@ -84,7 +84,7 @@ $('trocar').onclick = () => {
 };
 
 /* ---------- conversa ---------- */
-let room = null, code = '', partner = null, ended = true, gone = null, blobs = [], sendMsg, sendFile, sendBye;
+let room = null, code = '', partner = null, partnerPeer = null, ended = true, gone = null, blobs = [], sendMsg, sendFile, sendBye;
 const rnd = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (const x of crypto.getRandomValues(new Uint8Array(6))) s += a[x % a.length]; return s; };
 const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 const kb = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1).replace('.', ',') + ' MB';
@@ -137,77 +137,105 @@ async function reduzir(f) {
 
 function estado() {
   const on = !!partner; $('led').classList.toggle('on', on);
-  $('pst').textContent = on ? 'Outra pessoa conectada' : 'Esperando a outra pessoa…';
+  $('pst').textContent = on ? 'Outra pessoa conectada' : (gone ? 'A outra pessoa caiu — aguardando volta…' : 'Esperando a outra pessoa…');
   $('enviar').disabled = !on || !$('txt').value.trim();
 }
+const avisaApp = on => { try { if (isApp && window.Android.conectado) window.Android.conectado(on); } catch (e) {} };
 
-function apagar(motivo) {
+// apaga mensagens e arquivos da tela, mas continua na sala
+function limpar(aviso) {
+  for (const u of blobs) URL.revokeObjectURL(u); blobs = [];
+  $('feed').replaceChildren();
+  if (aviso) sys(aviso);
+}
+// sai da sala e apaga tudo
+function apagar() {
   if (ended) return; ended = true;
   clearTimeout(gone); gone = null;
-  const r = room; room = null; partner = null;
+  const r = room; room = null; partner = null; partnerPeer = null;
   if (r) r.leave().catch(() => {});
-  for (const u of blobs) URL.revokeObjectURL(u); blobs = [];
-  $('feed').replaceChildren(); $('txt').value = ''; $('pick').value = '';
+  limpar(); $('txt').value = ''; $('pick').value = '';
+  avisaApp(false);
   tela('calc'); cur = '0'; acc = null; op = null; fresh = true; raw = ''; show();
-  if (motivo) console.log(motivo);
 }
-async function sair() { try { if (room && partner) await Promise.race([sendBye(1), new Promise(r => setTimeout(r, 400))]); } catch (e) {} apagar('saiu'); }
-window.sairPorFora = sair;     // chamado pelo app Android ao minimizar/fechar
+async function sair() { try { if (room) await Promise.race([sendBye(1), new Promise(r => setTimeout(r, 500))]); } catch (e) {} apagar(); }
+window.sairPorFora = sair;                                 // app fechado de vez
+window.esconder = () => { if (!ended) { tela('calc'); cur = '0'; acc = null; op = null; fresh = true; raw = ''; show(); } }; // app minimizado
 addEventListener('pagehide', () => { if (!ended) sair(); });
+
+function partnerSaiu(aviso) {
+  clearTimeout(gone); gone = null; partner = null; partnerPeer = null;
+  limpar(aviso); sys('Você continua na sala ' + code + '. Toque em Sair para fechar.'); estado();
+}
 
 function entrar(c, nova) {
   if (!window.Trystero) { $('lmsg').textContent = 'Erro ao carregar a conexão. Verifique a internet.'; return; }
-  code = c; ended = false; partner = null; blobs = [];
+  code = c; ended = false; partner = null; partnerPeer = null; blobs = [];
+  const vistos = new Set();
   const turn = Array.isArray(C.turn) && C.turn.length ? C.turn : undefined;
   try {
-    room = Trystero.joinRoom({ appId: APP_ID, password: 'pw-' + c, maxUsers: 2, identity: 'none', maxReceiveBytes: MAX + 1048576, turnConfig: turn }, 'sala-' + c);
-  } catch (e) { ended = true; $('lmsg').textContent = 'Não foi possível abrir a sala.'; return; }
+    room = Trystero.joinRoom({ appId: APP_ID, password: 'pw-' + c, identity: 'none', maxReceiveBytes: MAX + 1048576, turnConfig: turn }, 'sala-' + c);
+  } catch (e) { ended = true; $('lmsg').textContent = 'Não foi possível abrir a sala. Tente de novo em alguns segundos.'; return; }
+  const meu = room;
   const mA = room.makeAction('msg'), fA = room.makeAction('file'), bA = room.makeAction('bye');
   sendMsg = (t) => mA.send({ t }, { target: partner });
   sendBye = () => bA.send(1);
   sendFile = (f, meta, onProgress) => fA.send(f, { target: partner, metadata: meta, onProgress });
 
   mA.onMessage((d, ctx) => { if (ctx.userId === partner && d && typeof d.t === 'string' && d.t.trim()) texto(false, d.t); });
-  bA.onMessage((d, ctx) => { if (ctx.userId === partner) apagar('outro saiu'); });
+  bA.onMessage((d, ctx) => { if (ctx.userId === partner) partnerSaiu('A outra pessoa saiu. A conversa foi apagada.'); });
   const recebendo = new Map();
   fA.onReceive(ctx => ctx.userId === partner && ctx.byteLength <= MAX + 65536);
   fA.onReceiveProgress((p, ctx) => {
     if (ctx.userId !== partner) return;
     const m = ctx.metadata || {}, id = String(m.id || '');
     if (!id) return;
-    let c = recebendo.get(id);
-    if (!c) { c = cartao(false, String(m.name || 'arquivo').slice(0, 120), Math.min(+m.size || 0, MAX), String(m.type || '').slice(0, 80)); recebendo.set(id, c); }
-    c.prog(p);
+    let k = recebendo.get(id);
+    if (!k) { k = cartao(false, String(m.name || 'arquivo').slice(0, 120), Math.min(+m.size || 0, MAX), String(m.type || '').slice(0, 80)); recebendo.set(id, k); }
+    k.prog(p);
   });
   fA.onMessage((bytes, ctx) => {
     if (ctx.userId !== partner) return;
     const m = ctx.metadata || {}, id = String(m.id || ''), type = String(m.type || '').slice(0, 80);
-    let c = recebendo.get(id);
-    if (!c) c = cartao(false, String(m.name || 'arquivo').slice(0, 120), bytes.byteLength || bytes.size || 0, type);
+    let k = recebendo.get(id);
+    if (!k) k = cartao(false, String(m.name || 'arquivo').slice(0, 120), bytes.byteLength || bytes.size || 0, type);
     recebendo.delete(id);
-    c.pronto(bytes instanceof Blob ? bytes : new Blob([bytes], { type }));
+    k.pronto(bytes instanceof Blob ? bytes : new Blob([bytes], { type }));
   });
 
-  room.onUserJoin(({ userId }) => {
-    if (partner && partner !== userId) return;
-    if (gone) { clearTimeout(gone); gone = null; }
-    if (!partner) sys('A outra pessoa entrou.');
-    partner = userId; estado();
+  room.onUserJoin(async ({ userId, peerId }) => {
+    if (room !== meu) return;
+    vistos.add(userId);
+    if (partner === userId) { partnerPeer = peerId; if (gone) { clearTimeout(gone); gone = null; sys('A outra pessoa voltou.'); } estado(); return; }
+    if (partner) {
+      // chegou alguém novo: se a pessoa antiga não responde mais, ela saiu e voltou
+      let viva = false;
+      try { await Promise.race([room.ping(partnerPeer || partner), new Promise((_, r) => setTimeout(r, 3000))]); viva = true; } catch (e) {}
+      if (room !== meu || viva) return;
+      partnerSaiu('A outra pessoa saiu e entrou de novo. A conversa anterior foi apagada.');
+    }
+    if (gone) { partnerSaiu('A outra pessoa saiu e entrou de novo. A conversa anterior foi apagada.'); }
+    partner = userId; partnerPeer = peerId; sys('A outra pessoa entrou.'); estado();
   });
   room.onUserLeave(({ userId }) => {
-    if (userId !== partner || ended) return;
-    partner = null; estado();
-    sys('A outra pessoa desconectou. Apagando em 5 segundos…');
-    gone = setTimeout(() => apagar('desconectou'), 5000);
+    if (userId !== partner || ended || room !== meu) return;
+    clearTimeout(gone);
+    sys('A outra pessoa perdeu a conexão. Se não voltar em 30 segundos, a conversa será apagada.');
+    gone = setTimeout(() => { if (room === meu) partnerSaiu('A outra pessoa não voltou. A conversa foi apagada.'); }, 30000);
+    estado();
   });
   room.onError(err => {
-    if (err.code === 'room-full' && !partner) { apagar(); abrirPrivado(); $('lmsg').textContent = 'Essa sala já tem duas pessoas.'; }
-    else if (err.code === 'peer-connect-failed' && !partner) sys('Não deu para conectar direto com a outra pessoa. Tentem pelo Wi-Fi ou configure um servidor TURN.');
+    if (err.code === 'peer-connect-failed' && !partner) sys('Não deu para conectar direto com a outra pessoa. Tentem pelo Wi-Fi ou configure um servidor TURN.');
   });
+  // quem entra numa sala que já tem duas pessoas é recusado
+  if (!nova) setTimeout(() => {
+    if (room === meu && vistos.size >= 2) { apagar(); abrirPrivado(); $('lmsg').textContent = 'Essa sala já tem duas pessoas.'; }
+  }, 5000);
 
   $('sala').textContent = 'Sala ' + c; $('feed').replaceChildren(); tela('chat');
   sys(nova ? 'Sala criada. Passe o código ' + c + ' para a outra pessoa.' : 'Entrando na sala ' + c + '…');
   sys('Nada aqui é gravado. Quando alguém sair, tudo é apagado.');
+  avisaApp(true);
   estado();
 }
 
@@ -238,5 +266,5 @@ $('comp').addEventListener('submit', e => {
   sendMsg(t).then(() => texto(true, t)).catch(() => sys('Não foi enviada. Tente de novo.'));
   $('txt').value = ''; grow();
 });
-window.voltar = () => { if (!$('chat').classList.contains('hide')) { sair(); return true; } if (!$('lobby').classList.contains('hide')) { tela('calc'); return true; } return false; };
+window.voltar = () => { if (!$('chat').classList.contains('hide')) { window.esconder(); return 'ok'; } if (!$('lobby').classList.contains('hide')) { tela('calc'); return 'ok'; } return ended ? 'fim' : 'min'; };
 })();
