@@ -168,11 +168,31 @@ function partnerSaiu(aviso) {
   limpar(aviso); sys('Você continua na sala ' + code + '. Toque em Sair para fechar.'); estado();
 }
 
-function entrar(c, nova) {
+// busca as credenciais do servidor TURN (retransmissão para redes diferentes)
+let turnCache = null;
+async function servidoresTurn() {
+  const lista = Array.isArray(C.turn) ? C.turn.slice() : [];
+  if (C.turnUrl && /^https:\/\//.test(C.turnUrl)) {
+    try {
+      if (!turnCache) {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6000);
+        const r = await fetch(C.turnUrl, { signal: ctl.signal }); clearTimeout(t);
+        const j = await r.json();
+        if (Array.isArray(j)) turnCache = j.filter(x => x && x.urls);
+      }
+      if (turnCache) lista.push(...turnCache);
+    } catch (e) { turnCache = null; }
+  }
+  return lista.length ? lista : undefined;
+}
+
+async function entrar(c, nova) {
   if (!window.Trystero) { $('lmsg').textContent = 'Erro ao carregar a conexão. Verifique a internet.'; return; }
+  if (!ended) return;
+  $('lmsg').textContent = 'Conectando…';
+  const turn = await servidoresTurn();
   code = c; ended = false; partner = null; partnerPeer = null; blobs = [];
   const vistos = new Set();
-  const turn = Array.isArray(C.turn) && C.turn.length ? C.turn : undefined;
   try {
     room = Trystero.joinRoom({ appId: APP_ID, password: 'pw-' + c, identity: 'none', maxReceiveBytes: MAX + 1048576, turnConfig: turn }, 'sala-' + c);
   } catch (e) { ended = true; $('lmsg').textContent = 'Não foi possível abrir a sala. Tente de novo em alguns segundos.'; return; }

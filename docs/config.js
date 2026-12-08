@@ -7,9 +7,12 @@ window.CONFIG = {
   // Tamanho máximo de arquivo (em MB).
   maxMB: 25,
 
-  // Servidores TURN (opcional). Sem eles, a conexão direta pode falhar quando
-  // as duas pessoas estão em dados móveis de operadoras diferentes.
-  // Exemplo (conta grátis em metered.ca ou similar):
-  // turn: [{ urls: 'turn:SEU_SERVIDOR:3478', username: 'USUARIO', credential: 'SENHA' }]
+  // Servidor TURN: repassa a conversa quando os dois estão em redes diferentes
+  // e a ligação direta é bloqueada (muito comum em operadoras brasileiras).
+  // Cole aqui o link de credenciais da Metered (conta grátis, 20 GB/mês):
+  // https://SEUAPP.metered.live/api/v1/turn/credentials?apiKey=SUA_CHAVE
+  turnUrl: '',
+
+  // Ou servidores fixos: [{ urls: 'turn:servidor:3478', username: 'usuario', credential: 'senha' }]
   turn: []
 };
