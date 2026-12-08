@@ -99,7 +99,7 @@ button{cursor:pointer;border:0}
       <div class="row"><input class="pin" id="pin" inputmode="numeric" maxlength="8" placeholder="Nova senha" aria-label="Nova senha"><button class="btn" id="trocar">Trocar</button></div>
       <div class="msg" id="pmsg"></div>
     </div>
-    <p>Só duas pessoas por sala. A conexão é direta entre os dois aparelhos, com criptografia. Minimizar o app esconde a conversa atrás da calculadora; senha e “=” trazem você de volta. Se alguém tocar em “Sair” ou fechar o app de vez, a conversa e os arquivos são apagados nos dois lados.</p>
+    <p>Só duas pessoas por sala. As mensagens vão criptografadas e funcionam em qualquer rede. Minimizar o app esconde a conversa atrás da calculadora; senha e “=” trazem você de volta. Se alguém tocar em “Sair” ou fechar o app de vez, a conversa e os arquivos são apagados nos dois lados.</p>
   </div>
 </section>
 
@@ -111,15 +111,13 @@ button{cursor:pointer;border:0}
   </div>
   <div class="feed" id="feed" aria-live="polite"></div>
   <form class="comp" id="comp">
-    <input type="file" id="pick" class="hide">
-    <button type="button" class="rd" id="anexo" aria-label="Anexar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
     <textarea id="txt" rows="1" placeholder="Mensagem" aria-label="Mensagem"></textarea>
     <button class="rd go" id="enviar" aria-label="Enviar" disabled><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21 12 3.4 3.6l.1 6.5L16 12 3.5 13.9z"/></svg></button>
   </form>
 </section>
 
 <script src="config.js"></script>
-<script src="trystero.js"></script>
+<script src="nostr.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

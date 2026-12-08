@@ -74,7 +74,7 @@ show();
 
 /* ---------- telas ---------- */
 const tela = id => { for (const s of ['calc', 'lobby', 'chat']) $(s).classList.toggle('hide', s !== id); };
-function abrirPrivado() { if (!ended && room) { tela('chat'); scroll(); return; } tela('lobby'); $('code').value = ''; $('lmsg').textContent = 'Crie uma sala e passe o código para a outra pessoa.'; $('pmsg').textContent = ''; }
+function abrirPrivado() { if (!ended) { tela('chat'); scroll(); return; } tela('lobby'); $('code').value = ''; $('lmsg').textContent = 'Crie uma sala e passe o código para a outra pessoa.'; $('pmsg').textContent = ''; }
 $('fechar').onclick = () => tela('calc');
 $('trocar').onclick = () => {
   const p = $('pin').value.trim();
@@ -83,183 +83,136 @@ $('trocar').onclick = () => {
   $('pin').value = '';
 };
 
-/* ---------- conversa ---------- */
-let room = null, code = '', partner = null, partnerPeer = null, ended = true, gone = null, blobs = [], sendMsg, sendFile, sendBye;
-const rnd = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (const x of crypto.getRandomValues(new Uint8Array(6))) s += a[x % a.length]; return s; };
+/* ---------- conversa ----------
+   As mensagens vão criptografadas (AES-GCM, chave tirada do código da sala) por
+   servidores públicos Nostr, como eventos efêmeros: eles repassam e não guardam. */
+const RELAYS = (C.relays && C.relays.length) ? C.relays : ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://nostr.mom', 'wss://relay.snort.social', 'wss://offchain.pub'];
+const KIND = 20777, PULSO = 15000, SUMIU = 90000;
+const te = new TextEncoder(), td = new TextDecoder();
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const b64 = u => { let s = ''; for (const x of u) s += String.fromCharCode(x); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+let pool = null, sub = null, chave = null, topico = '', sk = null, eu = '', code = '', ended = true;
+let partner = null, partnerVisto = 0, outros = new Map(), vistos = new Set(), pulso = null, vigia = null, pend = new Map();
+
+const rnd = (n = 6) => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (const x of crypto.getRandomValues(new Uint8Array(n))) s += a[x % a.length]; return s; };
 const hhmm = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-const kb = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1).replace('.', ',') + ' MB';
-const ext = n => { const m = /\.([a-z0-9]{1,4})$/i.exec(n || ''); return m ? m[1] : 'arq'; };
 const scroll = () => { const f = $('feed'); requestAnimationFrame(() => f.scrollTop = f.scrollHeight); };
 function sys(t) { const d = document.createElement('div'); d.className = 'sys'; d.textContent = t; $('feed').append(d); scroll(); }
-function bubble(me) { const d = document.createElement('div'); d.className = 'b' + (me ? ' me' : ''); $('feed').append(d); return d; }
-function stamp(d) { const t = document.createElement('time'); t.textContent = hhmm(); d.append(t); }
-function texto(me, t) { const d = bubble(me); d.append(document.createTextNode(String(t).slice(0, 5000))); stamp(d); scroll(); }
+function texto(me, t, id) {
+  const d = document.createElement('div'); d.className = 'b' + (me ? ' me' : '');
+  d.append(document.createTextNode(String(t).slice(0, 4000)));
+  const tm = document.createElement('time'); tm.textContent = hhmm() + (me ? ' ✓' : ''); d.append(tm);
+  if (me && id) pend.set(id, tm);
+  $('feed').append(d); scroll();
+}
 
-function cartao(me, name, size, type) {
-  const d = bubble(me), w = document.createElement('div'); w.className = 'file';
-  const ic = document.createElement('div'); ic.className = 'ic'; ic.textContent = ext(name);
-  const tx = document.createElement('div'), nm = document.createElement('div'), sz = document.createElement('div');
-  nm.className = 'nm'; nm.textContent = name; sz.className = 'sz'; sz.textContent = kb(size); tx.append(nm, sz); w.append(ic, tx);
-  const bar = document.createElement('div'); bar.className = 'bar'; const i = document.createElement('i'); bar.append(i);
-  d.append(w, bar); stamp(d); scroll();
-  return {
-    prog(p) { i.style.width = Math.round(p * 100) + '%'; },
-    falhou(t) { bar.remove(); sz.textContent = t; },
-    pronto(blob) {
-      bar.remove();
-      const u = URL.createObjectURL(blob); blobs.push(u);
-      if (/^image\//.test(type)) { const im = document.createElement('img'); im.src = u; im.alt = name; d.insertBefore(im, w); w.remove(); }
-      else if (/^video\/(mp4|webm)/.test(type)) { const v = document.createElement('video'); v.src = u; v.controls = true; v.playsInline = true; d.insertBefore(v, w); }
-      if (!me) { const b = document.createElement('button'); b.className = 'save'; b.type = 'button'; b.textContent = 'Salvar no aparelho'; b.onclick = () => salvar(name, blob, u, b); d.insertBefore(b, d.lastChild); }
-      scroll();
-    }
-  };
+async function prepararChave(c) {
+  const base = await crypto.subtle.importKey('raw', te.encode('calc-sala:' + c), 'PBKDF2', false, ['deriveKey', 'deriveBits']);
+  const sal = te.encode('mimiliz/calculadora-v2');
+  chave = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: sal, iterations: 150000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  topico = hex(await crypto.subtle.digest('SHA-256', te.encode('calc-topico:' + c + ':' + hex(sal)))).slice(0, 40);
 }
-async function salvar(name, blob, url, btn) {
-  if (isApp) {
-    try {
-      const buf = new Uint8Array(await blob.arrayBuffer()); let s = '';
-      for (let i = 0; i < buf.length; i += 32768) s += String.fromCharCode.apply(null, buf.subarray(i, i + 32768));
-      btn.textContent = window.Android.salvar(name, blob.type || 'application/octet-stream', btoa(s)) ? 'Salvo em Downloads' : 'Não foi possível salvar';
-    } catch (e) { btn.textContent = 'Não foi possível salvar'; }
-  } else { const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); btn.textContent = 'Baixado'; }
+async function cifrar(obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, chave, te.encode(JSON.stringify(obj))));
+  const u = new Uint8Array(12 + ct.length); u.set(iv); u.set(ct, 12); return b64(u);
 }
-async function reduzir(f) {
-  if (!/^image\/(jpeg|png|webp)$/.test(f.type) || f.size < 500 * 1024) return f;
-  try {
-    const bm = await createImageBitmap(f), k = Math.min(1, 2048 / Math.max(bm.width, bm.height));
-    const c = document.createElement('canvas'); c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
-    c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height);
-    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
-    return b && b.size < f.size ? new File([b], f.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : f;
-  } catch (e) { return f; }
+async function decifrar(s) {
+  const u = unb64(s);
+  return JSON.parse(td.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, chave, u.subarray(12))));
+}
+async function enviar(obj) {
+  if (!pool || ended) return false;
+  obj.de = eu; obj.ts = Date.now(); if (obj.tipo === 'oi') obj.par = partner;
+  const ev = Nostr.finalizeEvent({ kind: KIND, created_at: Math.floor(Date.now() / 1000), tags: [['t', topico]], content: await cifrar(obj) }, sk);
+  const rs = pool.publish(RELAYS, ev);
+  const ok = await Promise.any(rs).then(() => true, () => false);
+  return ok;
 }
 
 function estado() {
   const on = !!partner; $('led').classList.toggle('on', on);
-  $('pst').textContent = on ? 'Outra pessoa conectada' : (gone ? 'A outra pessoa caiu — aguardando volta…' : 'Esperando a outra pessoa…');
+  $('pst').textContent = on ? 'Outra pessoa na sala' : 'Esperando a outra pessoa…';
   $('enviar').disabled = !on || !$('txt').value.trim();
 }
 const avisaApp = on => { try { if (isApp && window.Android.conectado) window.Android.conectado(on); } catch (e) {} };
+function limpar(aviso) { $('feed').replaceChildren(); pend.clear(); if (aviso) sys(aviso); }
+function partnerSaiu(aviso) { partner = null; limpar(aviso); sys('Você continua na sala ' + code + '. Toque em Sair para fechar.'); estado(); }
 
-// apaga mensagens e arquivos da tela, mas continua na sala
-function limpar(aviso) {
-  for (const u of blobs) URL.revokeObjectURL(u); blobs = [];
-  $('feed').replaceChildren();
-  if (aviso) sys(aviso);
+async function receber(ev) {
+  if (ended || vistos.has(ev.id)) return; vistos.add(ev.id);
+  if (vistos.size > 3000) vistos = new Set([...vistos].slice(-1000));
+  let m; try { m = await decifrar(ev.content); } catch (e) { return; }
+  if (!m || typeof m.de !== 'string' || m.de === eu || ended) return;
+  if (Math.abs(Date.now() - (+m.ts || 0)) > 5 * 60000) return;      // ignora coisas velhas
+  const agora = Date.now(), desconhecido = !outros.has(m.de);
+  outros.set(m.de, agora);
+  if (m.tipo === 'oi') {
+    const livre = !m.par || m.par === eu;          // a pessoa ainda não está conversando com outra
+    if (!partner && livre) {
+      partner = m.de; partnerVisto = agora; sys('A outra pessoa entrou.'); estado();
+      enviar({ tipo: 'oi' });
+      return;
+    }
+    if (desconhecido) enviar({ tipo: 'oi' });   // responde logo, para quem chega saber quantos estão na sala
+    if (false) {} else if (m.de === partner) partnerVisto = agora;
+    else if (livre && agora - partnerVisto > SUMIU) { partnerSaiu('A outra pessoa saiu e entrou de novo. A conversa anterior foi apagada.'); partner = m.de; partnerVisto = agora; sys('A outra pessoa entrou.'); estado(); enviar({ tipo: 'oi' }); }
+    return;
+  }
+  if (m.de !== partner) return;
+  partnerVisto = agora;
+  if (m.tipo === 'msg' && typeof m.t === 'string' && m.t.trim()) { texto(false, m.t); enviar({ tipo: 'ok', id: String(m.id || '') }); }
+  else if (m.tipo === 'ok') { const tm = pend.get(m.id); if (tm) { tm.textContent = tm.textContent.replace(' ✓', ' ✓✓'); pend.delete(m.id); } }
+  else if (m.tipo === 'tchau') partnerSaiu('A outra pessoa saiu. A conversa foi apagada.');
 }
-// sai da sala e apaga tudo
+
 function apagar() {
   if (ended) return; ended = true;
-  clearTimeout(gone); gone = null;
-  const r = room; room = null; partner = null; partnerPeer = null;
-  if (r) r.leave().catch(() => {});
-  limpar(); $('txt').value = ''; $('pick').value = '';
+  clearInterval(pulso); clearInterval(vigia);
+  try { sub && sub.close(); } catch (e) {}
+  const p = pool; pool = null; sub = null; chave = null; sk = null; partner = null; outros.clear(); vistos.clear();
+  setTimeout(() => { try { p && p.destroy(); } catch (e) {} }, 1500);
+  limpar(); $('txt').value = '';
   avisaApp(false);
   tela('calc'); cur = '0'; acc = null; op = null; fresh = true; raw = ''; show();
 }
-async function sair() { try { if (room) await Promise.race([sendBye(1), new Promise(r => setTimeout(r, 500))]); } catch (e) {} apagar(); }
-window.sairPorFora = sair;                                 // app fechado de vez
-window.esconder = () => { if (!ended) { tela('calc'); cur = '0'; acc = null; op = null; fresh = true; raw = ''; show(); } }; // app minimizado
+async function sair() { try { if (pool) await Promise.race([enviar({ tipo: 'tchau' }), new Promise(r => setTimeout(r, 1200))]); } catch (e) {} apagar(); }
+window.sairPorFora = sair;
+window.esconder = () => { if (!ended) { tela('calc'); cur = '0'; acc = null; op = null; fresh = true; raw = ''; show(); } };
 addEventListener('pagehide', () => { if (!ended) sair(); });
 
-function partnerSaiu(aviso) {
-  clearTimeout(gone); gone = null; partner = null; partnerPeer = null;
-  limpar(aviso); sys('Você continua na sala ' + code + '. Toque em Sair para fechar.'); estado();
-}
-
-// busca as credenciais do servidor TURN (retransmissão para redes diferentes)
-let turnCache = null;
-async function servidoresTurn() {
-  const lista = Array.isArray(C.turn) ? C.turn.slice() : [];
-  if (C.turnUrl && /^https:\/\//.test(C.turnUrl)) {
-    try {
-      if (!turnCache) {
-        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6000);
-        const r = await fetch(C.turnUrl, { signal: ctl.signal }); clearTimeout(t);
-        const j = await r.json();
-        if (Array.isArray(j)) turnCache = j.filter(x => x && x.urls);
-      }
-      if (turnCache) lista.push(...turnCache);
-    } catch (e) { turnCache = null; }
-  }
-  return lista.length ? lista : undefined;
-}
-
 async function entrar(c, nova) {
-  if (!window.Trystero) { $('lmsg').textContent = 'Erro ao carregar a conexão. Verifique a internet.'; return; }
+  if (!window.Nostr || !crypto.subtle) { $('lmsg').textContent = 'Erro ao carregar a conexão. Verifique a internet.'; return; }
   if (!ended) return;
   $('lmsg').textContent = 'Conectando…';
-  const turn = await servidoresTurn();
-  code = c; ended = false; partner = null; partnerPeer = null; blobs = [];
-  const vistos = new Set();
-  try {
-    room = Trystero.joinRoom({ appId: APP_ID, password: 'pw-' + c, identity: 'none', maxReceiveBytes: MAX + 1048576, turnConfig: turn }, 'sala-' + c);
-  } catch (e) { ended = true; $('lmsg').textContent = 'Não foi possível abrir a sala. Tente de novo em alguns segundos.'; return; }
-  const meu = room;
-  const mA = room.makeAction('msg'), fA = room.makeAction('file'), bA = room.makeAction('bye');
-  sendMsg = (t) => mA.send({ t }, { target: partner });
-  sendBye = () => bA.send(1);
-  sendFile = (f, meta, onProgress) => fA.send(f, { target: partner, metadata: meta, onProgress });
-
-  mA.onMessage((d, ctx) => { if (ctx.userId === partner && d && typeof d.t === 'string' && d.t.trim()) texto(false, d.t); });
-  bA.onMessage((d, ctx) => { if (ctx.userId === partner) partnerSaiu('A outra pessoa saiu. A conversa foi apagada.'); });
-  const recebendo = new Map();
-  fA.onReceive(ctx => ctx.userId === partner && ctx.byteLength <= MAX + 65536);
-  fA.onReceiveProgress((p, ctx) => {
-    if (ctx.userId !== partner) return;
-    const m = ctx.metadata || {}, id = String(m.id || '');
-    if (!id) return;
-    let k = recebendo.get(id);
-    if (!k) { k = cartao(false, String(m.name || 'arquivo').slice(0, 120), Math.min(+m.size || 0, MAX), String(m.type || '').slice(0, 80)); recebendo.set(id, k); }
-    k.prog(p);
-  });
-  fA.onMessage((bytes, ctx) => {
-    if (ctx.userId !== partner) return;
-    const m = ctx.metadata || {}, id = String(m.id || ''), type = String(m.type || '').slice(0, 80);
-    let k = recebendo.get(id);
-    if (!k) k = cartao(false, String(m.name || 'arquivo').slice(0, 120), bytes.byteLength || bytes.size || 0, type);
-    recebendo.delete(id);
-    k.pronto(bytes instanceof Blob ? bytes : new Blob([bytes], { type }));
-  });
-
-  room.onUserJoin(async ({ userId, peerId }) => {
-    if (room !== meu) return;
-    vistos.add(userId);
-    if (partner === userId) { partnerPeer = peerId; if (gone) { clearTimeout(gone); gone = null; sys('A outra pessoa voltou.'); } estado(); return; }
-    if (partner) {
-      // chegou alguém novo: se a pessoa antiga não responde mais, ela saiu e voltou
-      let viva = false;
-      try { await Promise.race([room.ping(partnerPeer || partner), new Promise((_, r) => setTimeout(r, 3000))]); viva = true; } catch (e) {}
-      if (room !== meu || viva) return;
-      partnerSaiu('A outra pessoa saiu e entrou de novo. A conversa anterior foi apagada.');
-    }
-    if (gone) { partnerSaiu('A outra pessoa saiu e entrou de novo. A conversa anterior foi apagada.'); }
-    partner = userId; partnerPeer = peerId; sys('A outra pessoa entrou.'); estado();
-  });
-  room.onUserLeave(({ userId }) => {
-    if (userId !== partner || ended || room !== meu) return;
-    clearTimeout(gone);
-    sys('A outra pessoa perdeu a conexão. Se não voltar em 30 segundos, a conversa será apagada.');
-    gone = setTimeout(() => { if (room === meu) partnerSaiu('A outra pessoa não voltou. A conversa foi apagada.'); }, 30000);
-    estado();
-  });
-  room.onError(err => {
-    if (err.code === 'peer-connect-failed' && !partner) sys('Não deu para conectar direto com a outra pessoa. Tentem pelo Wi-Fi ou configure um servidor TURN.');
-  });
-  // quem entra numa sala que já tem duas pessoas é recusado
-  if (!nova) setTimeout(() => {
-    if (room === meu && vistos.size >= 2) { apagar(); abrirPrivado(); $('lmsg').textContent = 'Essa sala já tem duas pessoas.'; }
-  }, 5000);
+  code = c; ended = false; partner = null; outros = new Map(); vistos = new Set();
+  await prepararChave(c);
+  sk = Nostr.generateSecretKey(); eu = rnd(10);
+  pool = new Nostr.SimplePool({ enablePing: true, enableReconnect: true });
+  sub = pool.subscribe(RELAYS, { kinds: [KIND], '#t': [topico], since: Math.floor(Date.now() / 1000) - 30 }, { onevent: receber });
 
   $('sala').textContent = 'Sala ' + c; $('feed').replaceChildren(); tela('chat');
   sys(nova ? 'Sala criada. Passe o código ' + c + ' para a outra pessoa.' : 'Entrando na sala ' + c + '…');
   sys('Nada aqui é gravado. Quando alguém sair, tudo é apagado.');
-  avisaApp(true);
-  estado();
+  avisaApp(true); estado();
+
+  const r = await enviar({ tipo: 'oi' });
+  if (!r && !ended) sys('Sem conexão com a internet. Tentando de novo…');
+  pulso = setInterval(() => enviar({ tipo: 'oi' }), PULSO);
+  vigia = setInterval(() => {
+    if (partner && Date.now() - partnerVisto > SUMIU) partnerSaiu('A outra pessoa sumiu da sala. A conversa foi apagada.');
+  }, 5000);
+  // quem entra numa sala que já tem duas pessoas é recusado
+  if (!nova) setTimeout(() => {
+    if (ended || partner) return;
+    const ativos = [...outros.values()].filter(t => Date.now() - t < SUMIU).length;
+    if (ativos >= 2) { apagar(); abrirPrivado(); $('lmsg').textContent = 'Essa sala já tem duas pessoas.'; }
+  }, 6000);
 }
 
-$('criar').onclick = () => entrar(rnd(), true);
+$('criar').onclick = () => entrar(rnd(6), true);
 $('entrar').onclick = () => {
   const c = $('code').value.trim().toUpperCase();
   if (!/^[A-Z0-9]{6}$/.test(c)) { $('lmsg').textContent = 'O código tem 6 letras ou números.'; return; }
@@ -268,22 +221,14 @@ $('entrar').onclick = () => {
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') $('entrar').click(); });
 $('sair').onclick = sair;
 $('copiar').onclick = async () => { try { await navigator.clipboard.writeText(code); $('copiar').textContent = 'Copiado'; } catch (e) { $('copiar').textContent = code; } setTimeout(() => $('copiar').textContent = 'Código', 1800); };
-$('anexo').onclick = () => { if (!partner) { sys('Espere a outra pessoa entrar para enviar arquivos.'); return; } if (isApp && window.Android.escolhendo) window.Android.escolhendo(); $('pick').click(); };
-$('pick').onchange = async () => {
-  const f0 = $('pick').files[0]; $('pick').value = ''; if (!f0 || !partner) return;
-  const f = await reduzir(f0);
-  if (f.size > MAX) { sys('Arquivo grande demais (' + kb(f.size) + '). O limite é ' + (C.maxMB || 25) + ' MB.'); return; }
-  const name = String(f.name || 'arquivo').slice(0, 120), type = String(f.type || '').slice(0, 80);
-  const c = cartao(true, name, f.size, type);
-  try { await sendFile(f, { id: rnd() + rnd(), name, type, size: f.size }, p => c.prog(p)); c.pronto(f); }
-  catch (e) { c.falhou('Não foi enviado'); }
-};
 const grow = () => { const t = $('txt'); t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight) + 'px'; estado(); };
 $('txt').addEventListener('input', grow);
 $('txt').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && matchMedia('(pointer:fine)').matches) { e.preventDefault(); $('comp').requestSubmit(); } });
 $('comp').addEventListener('submit', e => {
   e.preventDefault(); const t = $('txt').value.trim(); if (!t || !partner) return;
-  sendMsg(t).then(() => texto(true, t)).catch(() => sys('Não foi enviada. Tente de novo.'));
+  if (te.encode(t).length > 3000) { sys('Mensagem longa demais — divida em partes.'); return; }
+  const id = rnd(10); texto(true, t, id);
+  enviar({ tipo: 'msg', id, t }).then(ok => { if (!ok) sys('A última mensagem pode não ter sido enviada. Confira a internet.'); });
   $('txt').value = ''; grow();
 });
 window.voltar = () => { if (!$('chat').classList.contains('hide')) { window.esconder(); return 'ok'; } if (!$('lobby').classList.contains('hide')) { tela('calc'); return 'ok'; } return ended ? 'fim' : 'min'; };
